@@ -72,7 +72,6 @@ async function createCheckoutSession(env, ref, returnBaseUrl) {
   const successUrl = `${returnBaseUrl}${separator}paid_ref=${encodeURIComponent(ref)}`;
   const cancelUrl = `${returnBaseUrl}${separator}canceled=1`;
 
-  // 19,99 RON = 1999 bani
   const form = new URLSearchParams({
     mode: 'payment',
     client_reference_id: ref,
@@ -109,7 +108,6 @@ export default {
 
     const url = new URL(request.url);
 
-    // 1. Creează sesiunea de plată Stripe
     if (request.method === 'POST' && url.pathname === '/create-checkout') {
       try {
         const body = await request.json();
@@ -127,7 +125,6 @@ export default {
       }
     }
 
-    // 2. Primește webhook-ul de la Stripe și marchează sesiunea ca plătită
     if (request.method === 'POST' && url.pathname === '/webhook/stripe') {
       const rawBody = await request.text();
       const sigHeader = request.headers.get('Stripe-Signature');
@@ -158,7 +155,6 @@ export default {
       return jsonResponse({ received: true });
     }
 
-    // 3. Verifică din aplicație dacă `ref` a fost confirmat
     if (request.method === 'GET' && url.pathname === '/check-pro') {
       const ref = (url.searchParams.get('ref') || '').trim();
       if (!ref || !env.PRO_SESSIONS) {
@@ -166,5 +162,9 @@ export default {
       }
 
       const status = await env.PRO_SESSIONS.get(`ref:${ref}`);
-      return jsonResponse({ active: status === 'paid
+      return jsonResponse({ active: status === 'paid' });
+    }
 
+    return new Response('Not found', { status: 404 });
+  },
+};
