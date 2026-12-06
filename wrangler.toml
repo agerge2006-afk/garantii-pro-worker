@@ -1,1 +1,7 @@
+name = "garantii-pro-checkout"
+main = "src/index.js"
+compatibility_date = "2026-04-01"
 
+[[kv_namespaces]]
+binding = "PRO_SESSIONS"
+id = "INLOCUIESTE_CU_ID_UL_TAU_KV"
