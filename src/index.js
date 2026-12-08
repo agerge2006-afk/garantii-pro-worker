@@ -158,4 +158,28 @@ export default {
 
       if (event.type === 'checkout.session.completed') {
         const session = event.data?.object || {};
-        const ref = session.client_reference_
+        const ref = session.client_reference_id;
+
+        if (ref && env.PRO_SESSIONS) {
+          await env.PRO_SESSIONS.put(`ref:${ref}`, 'paid', {
+            expirationTtl: 60 * 60 * 24 * 365,
+          });
+        }
+      }
+
+      return jsonResponse({ received: true });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/check-pro') {
+      const ref = (url.searchParams.get('ref') || '').trim();
+      if (!ref || !env.PRO_SESSIONS) {
+        return jsonResponse({ active: false });
+      }
+
+      const status = await env.PRO_SESSIONS.get(`ref:${ref}`);
+      return jsonResponse({ active: status === 'paid' });
+    }
+
+    return new Response('Not found', { status: 404 });
+  },
+};
