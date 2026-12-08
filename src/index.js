@@ -17,7 +17,10 @@ function parseStripeSignature(sigHeader) {
   const signatures = [];
 
   for (const part of sigHeader.split(',')) {
-    const [k, v] = part.trim().split('=');
+    const eqIndex = part.indexOf('=');
+    if (eqIndex === -1) continue;
+    const k = part.slice(0, eqIndex).trim();
+    const v = part.slice(eqIndex + 1).trim();
     if (k === 't') timestamp = v;
     if (k === 'v1' && v) signatures.push(v);
   }
@@ -64,10 +67,14 @@ async function verifyStripeSignature(rawBody, sigHeader, secret, toleranceSec = 
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 
-  return parsed.signatures.some((sig) => timingSafeEqualHex(sig, expectedHex));
+  return parsed.signatures.some((sig) => timingSafeEqualHex(sig.toLowerCase(), expectedHex));
 }
 
 async function createCheckoutSession(env, ref, returnBaseUrl) {
+  if (!env.STRIPE_SECRET_KEY) {
+    throw new Error('Missing STRIPE_SECRET_KEY');
+  }
+
   const separator = returnBaseUrl.includes('?') ? '&' : '?';
   const successUrl = `${returnBaseUrl}${separator}paid_ref=${encodeURIComponent(ref)}`;
   const cancelUrl = `${returnBaseUrl}${separator}canceled=1`;
@@ -108,11 +115,19 @@ export default {
 
     const url = new URL(request.url);
 
+    if (request.method === 'GET' && url.pathname === '/') {
+      return jsonResponse({
+        ok: true,
+        service: 'garantii-pro-worker',
+        routes: ['/create-checkout', '/webhook/stripe', '/check-pro'],
+      });
+    }
+
     if (request.method === 'POST' && url.pathname === '/create-checkout') {
       try {
         const body = await request.json();
-        const ref = String(body.ref || '').trim();
-        const returnUrl = String(body.returnUrl || 'https://garantii-site.agerge2006.workers.dev/');
+        const ref = String(body?.ref || '').trim();
+        const returnUrl = String(body?.returnUrl || 'https://garantii-site.agerge2006.workers.dev/').trim();
 
         if (!ref) {
           return jsonResponse({ error: 'Missing ref' }, 400);
@@ -121,7 +136,7 @@ export default {
         const checkoutUrl = await createCheckoutSession(env, ref, returnUrl);
         return jsonResponse({ url: checkoutUrl });
       } catch (err) {
-        return jsonResponse({ error: err.message }, 500);
+        return jsonResponse({ error: err.message || 'Internal error' }, 500);
       }
     }
 
@@ -143,28 +158,4 @@ export default {
 
       if (event.type === 'checkout.session.completed') {
         const session = event.data?.object || {};
-        const ref = session.client_reference_id;
-
-        if (ref && env.PRO_SESSIONS) {
-          await env.PRO_SESSIONS.put(`ref:${ref}`, 'paid', {
-            expirationTtl: 60 * 60 * 24 * 365,
-          });
-        }
-      }
-
-      return jsonResponse({ received: true });
-    }
-
-    if (request.method === 'GET' && url.pathname === '/check-pro') {
-      const ref = (url.searchParams.get('ref') || '').trim();
-      if (!ref || !env.PRO_SESSIONS) {
-        return jsonResponse({ active: false });
-      }
-
-      const status = await env.PRO_SESSIONS.get(`ref:${ref}`);
-      return jsonResponse({ active: status === 'paid' });
-    }
-
-    return new Response('Not found', { status: 404 });
-  },
-};
+        const ref = session.client_reference_
