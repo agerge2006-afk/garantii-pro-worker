@@ -4,11 +4,69 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ALLOWED_RETURN_HOSTS = new Set([
+  'garantii-site.agerge2006.workers.dev',
+]);
+
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
   });
+}
+
+function asciiSum8(eightChars) {
+  let sum = 0;
+  for (let i = 0; i < eightChars.length; i++) {
+    sum += eightChars.charCodeAt(i);
+  }
+  return sum;
+}
+
+function generateProCode(seedStr = '') {
+  // Încercăm o variantă bazată pe seed (dacă există), apoi fallback aleatoriu
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const first7 = [];
+    let sum7 = 0;
+
+    for (let i = 0; i < 7; i++) {
+      let idx;
+      if (attempt === 0 && seedStr) {
+        const codeUnit = seedStr.charCodeAt(i % seedStr.length) + i * 13;
+        idx = codeUnit % CODE_CHARS.length;
+      } else {
+        idx = Math.floor(Math.random() * CODE_CHARS.length);
+      }
+      const ch = CODE_CHARS[idx];
+      first7.push(ch);
+      sum7 += ch.charCodeAt(0);
+    }
+
+    for (let j = 0; j < CODE_CHARS.length; j++) {
+      const candidate = CODE_CHARS[j];
+      if ((sum7 + candidate.charCodeAt(0)) % 7 === 0) {
+        const all8 = first7.join('') + candidate;
+        if (asciiSum8(all8) % 7 === 0) {
+          return `PRO-${all8.slice(0, 4)}-${all8.slice(4, 8)}`;
+        }
+      }
+    }
+  }
+
+  return 'PRO-2026-VIP1';
+}
+
+function sanitizeReturnUrl(rawUrl, fallbackUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:' && ALLOWED_RETURN_HOSTS.has(parsed.hostname)) {
+      return parsed.toString();
+    }
+  } catch {
+    // ignorăm URL-ul invalid
+  }
+  return fallbackUrl;
 }
 
 function parseStripeSignature(sigHeader) {
@@ -127,14 +185,15 @@ export default {
       try {
         const body = await request.json();
         const ref = String(body?.ref || '').trim();
-        const returnUrl = String(body?.returnUrl || 'https://garantii-site.agerge2006.workers.dev/').trim();
+        const defaultReturn = 'https://garantii-site.agerge2006.workers.dev/';
+        const returnUrl = sanitizeReturnUrl(String(body?.returnUrl || defaultReturn).trim(), defaultReturn);
 
         if (!ref) {
           return jsonResponse({ error: 'Missing ref' }, 400);
         }
 
         const checkoutUrl = await createCheckoutSession(env, ref, returnUrl);
-        return jsonResponse({ url: checkoutUrl });
+        return jsonResponse({ url: checkoutUrl, ref });
       } catch (err) {
         return jsonResponse({ error: err.message || 'Internal error' }, 500);
       }
@@ -161,9 +220,27 @@ export default {
         const ref = session.client_reference_id;
 
         if (ref && env.PRO_SESSIONS) {
-          await env.PRO_SESSIONS.put(`ref:${ref}`, 'paid', {
-            expirationTtl: 60 * 60 * 24 * 365,
-          });
+          const existingRaw = await env.PRO_SESSIONS.get(`ref:${ref}`);
+          let code = generateProCode(`${ref}:${session.id || ''}`);
+
+          if (existingRaw) {
+            try {
+              const parsedExisting = JSON.parse(existingRaw);
+              if (parsedExisting?.code) code = parsedExisting.code;
+            } catch {
+              // dacă era stringul vechi 'paid', păstrăm codul nou generat
+            }
+          }
+
+          await env.PRO_SESSIONS.put(
+            `ref:${ref}`,
+            JSON.stringify({
+              status: 'paid',
+              code,
+              paidAt: new Date().toISOString(),
+            }),
+            { expirationTtl: 60 * 60 * 24 * 365 }
+          );
         }
       }
 
@@ -176,8 +253,24 @@ export default {
         return jsonResponse({ active: false });
       }
 
-      const status = await env.PRO_SESSIONS.get(`ref:${ref}`);
-      return jsonResponse({ active: status === 'paid' });
+      const raw = await env.PRO_SESSIONS.get(`ref:${ref}`);
+      if (!raw) {
+        return jsonResponse({ active: false });
+      }
+
+      if (raw === 'paid') {
+        return jsonResponse({ active: true, code: null });
+      }
+
+      try {
+        const parsed = JSON.parse(raw);
+        return jsonResponse({
+          active: parsed?.status === 'paid',
+          code: parsed?.code || null,
+        });
+      } catch {
+        return jsonResponse({ active: false });
+      }
     }
 
     return new Response('Not found', { status: 404 });
